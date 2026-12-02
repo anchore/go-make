@@ -42,7 +42,7 @@ tools:
   # used for signing the checksums file at release
   - name: cosign
     version:
-      want: v3.1.4
+      want: v3.1.5
       # major bumps change signing behavior; upgrade to v4 deliberately, not via `binny update`
       constraint: ">= 3.0.0, < 4.0.0"
     method: github-release
