@@ -6,5 +6,5 @@ require (
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/goccy/go-yaml v1.19.2
 	golang.org/x/mod v0.43.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
