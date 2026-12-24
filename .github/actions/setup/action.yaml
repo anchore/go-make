@@ -114,6 +114,7 @@ runs:
 
     # go mod cache: restore-only when not saving (see header)
     - name: Restore go mod cache
+      id: go-mod-cache
       if: ${{ inputs.cache-enabled == 'true' && (inputs.cache-save != 'true' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) || github.event.repository.fork == true) }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -134,22 +135,10 @@ runs:
         path: ${{ env.GO_MOD_CACHE }}
         key: ${{ inputs.mod-cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-go-mod-${{ hashFiles(inputs.cache-dependency-path) }}
 
-    # every job on an OS/arch shares one mod cache key and any of them may save it: the first to
-    # finish after a go.sum change, or whichever job runs next after the entry is evicted. Keys are
-    # immutable, so a job that needed only a few modules would otherwise pin a thin cache that
-    # every other job restores, downloads around, and can't replace until go.sum changes again.
-    # Downloading everything first makes the saved cache whole whichever job saves it. This only
-    # runs on a miss on the default branch, so roughly once per go.sum change and never on PRs.
-    - name: Download all go modules
-      if: ${{ steps.go-mod-cache-rw.outcome == 'success' && steps.go-mod-cache-rw.outputs.cache-hit != 'true' }}
-      shell: bash
-      run: |
-        if [ -f go.mod ]; then go mod download; fi
-        if [ -f .make/go.mod ]; then (cd .make && go mod download); fi
-
     # go build cache: restore-only when not saving (see header). Keyed on the go version since a
     # build cache from another toolchain is useless.
     - name: Restore go build cache
+      id: go-build-cache
       if: ${{ inputs.cache-enabled == 'true' && (inputs.cache-save != 'true' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) || github.event.repository.fork == true) }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -163,6 +152,7 @@ runs:
     # immutable, so the saved cache is from whichever job saves first after a go.sum or go version
     # change, and it isn't refreshed until the next one.
     - name: Restore and save go build cache
+      id: go-build-cache-rw
       if: ${{ inputs.cache-enabled == 'true' && inputs.cache-save == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.repository.fork == false }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -193,3 +183,57 @@ runs:
         key: ${{ inputs.cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-tool-${{ hashFiles('.binny.yaml') }}
         restore-keys: |
           ${{ inputs.cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-tool
+
+    # Works around an actions/cache bug: when a cache archive is corrupt, it unpacks what it can, logs a
+    # warning, reports "Cache not found", and leaves the damaged files in place for the job to use. Go
+    # may not notice the damage, and the build fails in confusing ways (e.g. the linker panics).
+    # https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/cache/src/cache.ts#L427-L455
+    #
+    # So unless a cache was fully restored, empty its directory. The job then builds from scratch.
+    #
+    # Careful: cache-hit does not mean "a cache was restored". It means "the restored cache was an exact
+    # match for the key":
+    #   'true'  = fully restored, exact match
+    #   'false' = fully restored, but from an older cache found through restore-keys (fine to use)
+    #   empty   = there was no cache, or it failed to unpack and may be partly restored
+    # https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/src/restoreImpl.ts#L53-L79
+    #
+    # Each cache has two restore steps above and only one of them runs, so check both.
+    - name: Remove leftovers of failed cache restores
+      if: ${{ inputs.cache-enabled == 'true' }}
+      shell: bash
+      # outside the repo, so its go.mod can't make go switch toolchains
+      working-directory: ${{ runner.temp }}
+      env:
+        MOD_CACHE_FULLY_RESTORED: ${{ steps.go-mod-cache.outputs.cache-hit != '' || steps.go-mod-cache-rw.outputs.cache-hit != '' }}
+        BUILD_CACHE_FULLY_RESTORED: ${{ steps.go-build-cache.outputs.cache-hit != '' || steps.go-build-cache-rw.outputs.cache-hit != '' }}
+        TOOL_CACHE_FULLY_RESTORED: ${{ steps.tool-cache.outputs.cache-hit != '' || steps.tool-cache-rw.outputs.cache-hit != '' }}
+        TOOL_CACHE: ${{ github.workspace }}/.tool
+      run: |
+        if [ "$MOD_CACHE_FULLY_RESTORED" = "false" ]; then
+          echo "go mod cache was not found, or was only partly restored: emptying it"
+          go clean -modcache
+        fi
+        if [ "$BUILD_CACHE_FULLY_RESTORED" = "false" ]; then
+          echo "go build cache was not found, or was only partly restored: emptying it"
+          go clean -cache
+        fi
+        if [ "$TOOL_CACHE_FULLY_RESTORED" = "false" ]; then
+          echo "tool cache was not found, or was only partly restored: emptying it"
+          rm -rf "$TOOL_CACHE"
+        fi
+
+    # This must come after the cleanup above, which would delete the downloaded modules.
+    #
+    # Every job on an OS/arch shares one mod cache key and any of them may save it: the first to
+    # finish after a go.sum change, or whichever job runs next after the entry is evicted. Keys are
+    # immutable, so a job that needed only a few modules would otherwise pin a thin cache that
+    # every other job restores, downloads around, and can't replace until go.sum changes again.
+    # Downloading everything first makes the saved cache whole whichever job saves it. This only
+    # runs on a miss on the default branch, so roughly once per go.sum change and never on PRs.
+    - name: Download all go modules
+      if: ${{ steps.go-mod-cache-rw.outcome == 'success' && steps.go-mod-cache-rw.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        if [ -f go.mod ]; then go mod download; fi
+        if [ -f .make/go.mod ]; then (cd .make && go mod download); fi
