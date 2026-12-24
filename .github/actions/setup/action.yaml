@@ -114,6 +114,7 @@ runs:
 
     # go mod cache: restore-only when not saving (see header)
     - name: Restore go mod cache
+      id: go-mod-cache
       if: ${{ inputs.cache-enabled == 'true' && (inputs.cache-save != 'true' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) || github.event.repository.fork == true) }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -134,6 +135,19 @@ runs:
         path: ${{ env.GO_MOD_CACHE }}
         key: ${{ inputs.mod-cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-go-mod-${{ hashFiles(inputs.cache-dependency-path) }}
 
+    # actions/cache only warns when an archive fails to extract (a corrupt entry, say), and leaves the
+    # partly extracted files behind for the job to use. go checks the size of a cached object but not
+    # its hash, so a damaged one can crash the linker. An empty cache-hit means nothing was fully
+    # restored: a miss or a failed restore ('true' is an exact match, 'false' a restore-keys match).
+    # Discarding is a no-op after a miss, and after a failed restore the job runs cold instead of
+    # broken. The same applies to the build and tool caches below.
+    - name: Discard partial go mod cache
+      if: ${{ inputs.cache-enabled == 'true' && steps.go-mod-cache.outputs.cache-hit == '' && steps.go-mod-cache-rw.outputs.cache-hit == '' }}
+      shell: bash
+      # outside the repo so go.mod can't trigger a toolchain switch
+      working-directory: ${{ runner.temp }}
+      run: go clean -modcache
+
     # every job on an OS/arch shares one mod cache key and any of them may save it: the first to
     # finish after a go.sum change, or whichever job runs next after the entry is evicted. Keys are
     # immutable, so a job that needed only a few modules would otherwise pin a thin cache that
@@ -150,6 +164,7 @@ runs:
     # go build cache: restore-only when not saving (see header). Keyed on the go version since a
     # build cache from another toolchain is useless.
     - name: Restore go build cache
+      id: go-build-cache
       if: ${{ inputs.cache-enabled == 'true' && (inputs.cache-save != 'true' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) || github.event.repository.fork == true) }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -163,6 +178,7 @@ runs:
     # immutable, so the saved cache is from whichever job saves first after a go.sum or go version
     # change, and it isn't refreshed until the next one.
     - name: Restore and save go build cache
+      id: go-build-cache-rw
       if: ${{ inputs.cache-enabled == 'true' && inputs.cache-save == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event.repository.fork == false }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -170,6 +186,12 @@ runs:
         key: ${{ inputs.cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-go-build-${{ env.GO_CACHE_GOVERSION }}-${{ hashFiles(inputs.cache-dependency-path) }}
         restore-keys: |
           ${{ inputs.cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-go-build-${{ env.GO_CACHE_GOVERSION }}-
+
+    - name: Discard partial go build cache
+      if: ${{ inputs.cache-enabled == 'true' && steps.go-build-cache.outputs.cache-hit == '' && steps.go-build-cache-rw.outputs.cache-hit == '' }}
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: go clean -cache
 
     # tool cache: restore-only when not saving (see header)
     - name: Restore tool cache
@@ -193,3 +215,8 @@ runs:
         key: ${{ inputs.cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-tool-${{ hashFiles('.binny.yaml') }}
         restore-keys: |
           ${{ inputs.cache-key-prefix }}-${{ runner.arch }}-${{ runner.os }}-tool
+
+    - name: Discard partial tool cache
+      if: ${{ inputs.cache-enabled == 'true' && steps.tool-cache.outputs.cache-hit == '' && steps.tool-cache-rw.outputs.cache-hit == '' }}
+      shell: bash
+      run: rm -rf .tool
