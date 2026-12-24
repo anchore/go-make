@@ -10,7 +10,7 @@ tools:
   # we want to use a pinned version of binny to manage the toolchain (so binny manages itself!)
   - name: binny
     version:
-      want: v0.14.0
+      want: v0.14.1
     method: github-release
     with:
       repo: anchore/binny
@@ -26,7 +26,7 @@ tools:
   # used to produce SBOMs during release
   - name: syft
     version:
-      want: v1.57.2
+      want: v1.58.0
     method: github-release
     with:
       repo: anchore/syft
@@ -95,7 +95,7 @@ tools:
   # used for creating GitHub releases in CI
   - name: gh
     version:
-      want: v2.107.0
+      want: v2.108.0
     method: github-release
     with:
       repo: cli/cli
